@@ -12,6 +12,9 @@ set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Maziyaaaaay/satyascan.git}"
 APP_DIR="${APP_DIR:-$HOME/satyascan}"
+# Branch to deploy - override to try an unmerged branch, e.g.
+#   curl -fsSL .../<branch>/deploy/bootstrap.sh | BRANCH=<branch> bash
+BRANCH="${BRANCH:-main}"
 
 echo "==> Installing Docker"
 if ! command -v docker >/dev/null 2>&1; then
@@ -40,9 +43,11 @@ fi
 
 echo "==> Fetching SatyaScan"
 if [ -d "$APP_DIR/.git" ]; then
-  git -C "$APP_DIR" pull --ff-only
+  git -C "$APP_DIR" fetch origin "$BRANCH"
+  git -C "$APP_DIR" checkout "$BRANCH"
+  git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
 else
-  git clone "$REPO_URL" "$APP_DIR"
+  git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 fi
 cd "$APP_DIR"
 mkdir -p data
