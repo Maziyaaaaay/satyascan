@@ -1,0 +1,52 @@
+# Production stack for a single always-free VM (Oracle Cloud Ampere A1 by
+# default - see deploy/README.md; works unchanged on any Linux VM with Docker).
+#
+#   docker compose -f docker/docker-compose.prod.yml up -d --build
+#
+# Caddy terminates HTTPS on 80/443 and gets/renews a Let's Encrypt cert for
+# $DOMAIN automatically. The app container is never published directly -
+# only Caddy can reach it - which is what makes uvicorn's --proxy-headers
+# (real client IP for rate limiting) safe to trust.
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    env_file: ../.env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: sqlite+aiosqlite:////app/data/satyascan.db
+      CHROMA_PERSIST_DIR: /app/data/chroma
+      FORWARDED_ALLOW_IPS: "*"
+    expose:
+      - "8000"
+    volumes:
+      # Bind mount (not a named volume) so backups are a plain directory
+      # copy: see deploy/backup.sh.
+      - ../data:/app/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.8-alpine
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    # DOMAIN comes from .env (e.g. 1-2-3-4.sslip.io or satyascan.duckdns.org)
+    env_file: ../.env
+    volumes:
+      - ../deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

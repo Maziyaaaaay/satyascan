@@ -1,0 +1,15 @@
+{$DOMAIN} {
+	encode gzip
+
+	# Images/videos from the simulator arrive base64-encoded in JSON.
+	request_body {
+		max_size 25MB
+	}
+
+	reverse_proxy backend:8000 {
+		# The WhatsApp pipeline makes several LLM calls per message.
+		transport http {
+			read_timeout 120s
+		}
+	}
+}

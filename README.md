@@ -46,6 +46,11 @@ code changes needed.
 pytest
 ```
 
+## Production deployment
+
+Runs free on Oracle Cloud Always Free with Docker Compose + Caddy (automatic HTTPS) -
+see [deploy/README.md](deploy/README.md).
+
 ## Docker
 
 ```bash

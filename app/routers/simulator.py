@@ -2,7 +2,7 @@ import base64
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -16,6 +16,7 @@ from app.models.evidence import Evidence
 from app.models.image import Image
 from app.providers.bundle import Providers, build_providers
 from app.services import verification_service
+from app.services import rate_limit_service
 from app.services.rate_limit_service import RateLimitExceeded
 
 router = APIRouter()
@@ -65,9 +66,24 @@ async def simulator_page():
 @router.post("/simulator/message", response_model=SimulatorMessageResponse)
 async def simulator_message(
     body: SimulatorMessageRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     providers: Providers = Depends(get_providers),
 ):
+    # The per-user limit inside process_incoming is keyed on session_id,
+    # which the caller chooses freely - so on a public deployment anyone
+    # could rotate session ids and burn the paid LLM/search/vision quotas.
+    # Also limit by client IP (the real one behind Caddy, via uvicorn's
+    # --proxy-headers) so the public simulator can't be used that way.
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        rate_limit_service.get_rate_limiter().check(f"simip:{client_ip}")
+    except RateLimitExceeded:
+        logger.warning("rate_limit_exceeded", channel=Channel.simulator.value, scope="ip")
+        return SimulatorMessageResponse(
+            explanation="You're sending messages too quickly - please wait a moment and try again."
+        )
+
     image_bytes = base64.b64decode(body.image_base64) if body.image_base64 else None
 
     try:
