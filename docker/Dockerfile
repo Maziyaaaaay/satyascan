@@ -14,7 +14,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml alembic.ini ./
+# Dependencies first, in their own layer, so a code-only change doesn't
+# reinstall chromadb/grpc/Google SDKs on every deploy (slow on a small VM).
+# A stub package lets pip resolve pyproject.toml before the code is copied.
+COPY pyproject.toml ./
+RUN mkdir app && touch app/__init__.py \
+    && pip install --upgrade pip && pip install ".[real]" \
+    && pip uninstall -y satyascan && rm -rf app build *.egg-info
+
+COPY alembic.ini ./
 COPY app ./app
 COPY migrations ./migrations
 
@@ -23,7 +31,7 @@ COPY migrations ./migrations
 # environment variables - no rebuild needed to switch a service from mock to
 # live. Confirmed live on Railway: without this, real provider calls fail
 # with "google-generativeai is not installed."
-RUN pip install --upgrade pip && pip install ".[real]"
+RUN pip install --no-deps .
 
 RUN mkdir -p /app/data
 

@@ -195,3 +195,15 @@ def test_freshness_caveat_omitted_for_unverifiable_verdict():
         is_live_search_confirmed=False,
     )
     assert "fresh source" not in report.lower()
+
+
+def test_long_transcript_is_clipped_in_report():
+    from app.models.enums import Language, SourceMediaType, Verdict
+    from app.services.report_formatting import build_verdict_report
+
+    report = build_verdict_report(
+        language=Language.en, verdict=Verdict.false, confidence_score=0.8, confidence_label=None,
+        claim_text="word " * 3000, explanation_text="because", source_media_type=SourceMediaType.audio,
+    )
+    assert len(report) < 4096
+    assert "…" in report

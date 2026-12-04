@@ -83,8 +83,11 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
         )
         for i in range(len(evidence_texts))
     ]
-    await providers.vectorstore.upsert(collection, items)
-    matches = await providers.vectorstore.query(collection, query_embedding, top_k=len(evidence_texts))
+    try:
+        await providers.vectorstore.upsert(collection, items)
+        matches = await providers.vectorstore.query(collection, query_embedding, top_k=len(evidence_texts))
+    finally:
+        await _drop_collection(providers, collection)
     # This collection is write-once/query-once - nothing ever reads it again
     # after this point, but ChromaStore is *persistent* (PersistentClient),
     # so every verification left a permanent orphaned collection on disk
@@ -94,10 +97,6 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
     # this ran unbounded since the collection-per-verification pattern was
     # introduced. Best-effort: a cleanup failure must not fail the
     # verification that already has its ranked evidence in hand.
-    try:
-        await providers.vectorstore.delete_collection(collection)
-    except Exception:
-        pass
 
     ranked = []
     for rank, match in enumerate(matches, start=1):
@@ -115,3 +114,12 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
         )
     state.ranked_evidence = ranked
     return state
+
+
+async def _drop_collection(providers: Providers, collection: str) -> None:
+    # Best-effort (see the comment above): a cleanup failure must not fail
+    # a verification, but it must run even when upsert/query raised.
+    try:
+        await providers.vectorstore.delete_collection(collection)
+    except Exception:
+        pass

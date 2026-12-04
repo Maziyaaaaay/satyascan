@@ -3,11 +3,14 @@ from pydantic import BaseModel
 from app.agents._call_logging import llm_provider_name
 from app.agents.prompts import load as load_prompt
 from app.agents.state import PipelineState, ProviderCallRecord, SearchResult
+from app.logging_conf import get_logger
 from app.models.enums import ProviderName
 from app.providers.base import FactCheckResult
 from app.providers.bundle import Providers
 
 MAX_CLAIMS_SEARCHED = 3
+
+logger = get_logger(__name__)
 
 _STANCE_SYSTEM_PROMPT = load_prompt("web_search_stance")
 _STANCE_TO_RATING = {"supports": "True", "contradicts": "False"}
@@ -27,7 +30,13 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
     claims = state.claims[:MAX_CLAIMS_SEARCHED] or []
     fact_checks = []
     for claim in claims:
-        results = await providers.fact_check.search_claims(claim.normalized_text)
+        try:
+            results = await providers.fact_check.search_claims(claim.normalized_text)
+        except Exception:
+            # Degrade to live web search alone instead of failing the whole
+            # verification (e.g. a 429 from the Fact Check API).
+            logger.exception("fact_check_search_failed")
+            continue
         state.provider_calls.append(
             ProviderCallRecord(provider=ProviderName.google_fact_check, endpoint="search_claims")
         )

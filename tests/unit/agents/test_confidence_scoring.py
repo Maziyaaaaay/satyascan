@@ -68,3 +68,17 @@ async def test_live_search_with_wrong_stance_does_not_trigger_floor(base_state, 
     ]
     result = await confidence_scoring.run(base_state, providers)
     assert result.confidence.score < 0.85
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_is_not_inflated_by_unrelated_live_search(base_state, providers):
+    # Every text claim gets a live-search item; it used to count as
+    # "consistent" with UNVERIFIABLE and trigger the 0.85 floor ("high").
+    base_state.reasoning = ReasoningResult(verdict=Verdict.unverifiable, rationale="unclear", certainty=0.6)
+    base_state.ranked_evidence = [
+        RankedEvidence(
+            claim_snippet="x", stance=Stance.contradicts, relevance_score=0.3, rank=1, is_live_search=True
+        ),
+    ]
+    result = await confidence_scoring.run(base_state, providers)
+    assert result.confidence.label != ConfidenceLabel.high

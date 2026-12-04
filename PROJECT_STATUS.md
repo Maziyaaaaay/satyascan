@@ -176,5 +176,5 @@ number `1306817919170611`).
   `c2pa-python` (needs 3.10+) - use `uv python install 3.11` +
   `uv venv --python 3.11 /tmp/some-venv` + `uv pip install ".[real,dev]"`
   to reproduce anything C2PA-related against a real environment.
-- **Full test suite**: `pytest` from repo root (139 tests, all mock-based,
+- **Full test suite**: `pytest` from repo root (154 tests, all mock-based,
   no external accounts needed, runs in ~2s).

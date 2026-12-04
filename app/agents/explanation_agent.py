@@ -3,8 +3,11 @@ from pydantic import BaseModel
 from app.agents._call_logging import llm_provider_name
 from app.agents.prompts import load as load_prompt
 from app.agents.state import ExplanationResult, PipelineState, ProviderCallRecord
+from app.logging_conf import get_logger
 from app.models.enums import Language, ProviderName
 from app.providers.bundle import Providers
+
+logger = get_logger(__name__)
 
 SYSTEM_PROMPT_TEMPLATE = load_prompt("explanation_agent") + "\n\nRequested language: {language_name}"
 
@@ -40,15 +43,20 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
         # Safety net for any non-English target (ml/hi/ta): the LLM is
         # asked to answer in that language via the system prompt above, but
         # isn't guaranteed to - confirm and correct rather than trust it.
-        detected = await providers.translation.detect_language(text)
-        state.provider_calls.append(
-            ProviderCallRecord(provider=ProviderName.google_translate, endpoint="detect_language")
-        )
-        if detected != target_language.value:
-            text = await providers.translation.translate(text, target_language=target_language.value)
+        # Best-effort: a Translate outage must not throw away a finished
+        # verdict - keep the LLM's own text if the safety net fails.
+        try:
+            detected = await providers.translation.detect_language(text)
             state.provider_calls.append(
-                ProviderCallRecord(provider=ProviderName.google_translate, endpoint="translate")
+                ProviderCallRecord(provider=ProviderName.google_translate, endpoint="detect_language")
             )
+            if detected != target_language.value:
+                text = await providers.translation.translate(text, target_language=target_language.value)
+                state.provider_calls.append(
+                    ProviderCallRecord(provider=ProviderName.google_translate, endpoint="translate")
+                )
+        except Exception:
+            logger.exception("explanation_translation_failed", target_language=target_language.value)
 
     state.explanation = ExplanationResult(text=text, language=target_language)
     return state

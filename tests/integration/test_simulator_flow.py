@@ -149,3 +149,9 @@ async def test_simulator_rate_limit_applies_per_ip_not_just_per_session(app_clie
     body = resp.json()
     assert body["verdict"] is None
     assert "too quickly" in body["explanation"]
+
+
+async def test_simulator_rejects_invalid_base64_with_400(app_client):
+    client, _ = app_client
+    resp = await client.post("/simulator/message", json={"session_id": "b64", "image_base64": "not base64!!"})
+    assert resp.status_code == 400

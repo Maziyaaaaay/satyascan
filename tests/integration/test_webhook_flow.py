@@ -421,3 +421,126 @@ async def test_signature_check_skipped_without_app_secret(app_client):
 
     response = await client.post("/webhook/whatsapp", json=payload)
     assert response.status_code == 200
+
+
+def _signed(body: bytes, secret: str) -> str:
+    import hashlib
+    import hmac
+
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", [None, "sha256=deadbeef", "md5=abc"])
+async def test_webhook_rejects_missing_or_bad_signature(app_client, monkeypatch, header):
+    client, providers = app_client
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "app-secret")
+    get_settings.cache_clear()
+    body = b'{"entry": []}'
+    headers = {"Content-Type": "application/json"}
+    if header:
+        headers["X-Hub-Signature-256"] = header
+
+    response = await client.post("/webhook/whatsapp", content=body, headers=headers)
+    assert response.status_code == 403
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_webhook_accepts_valid_signature(app_client, monkeypatch):
+    import json
+
+    client, providers = app_client
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "app-secret")
+    get_settings.cache_clear()
+    body = json.dumps(_meta_text_message_payload("+911234567999", "hi", message_id="wamid.SIGNED")).encode()
+
+    response = await client.post(
+        "/webhook/whatsapp",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Hub-Signature-256": _signed(body, "app-secret")},
+    )
+    assert response.status_code == 200
+    assert len(providers.whatsapp.sent_messages) == 1
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_production_without_app_secret_rejects_webhook(app_client, monkeypatch):
+    # Unsigned webhooks in production would let anyone make the bot message
+    # arbitrary numbers from the business account.
+    client, providers = app_client
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    get_settings.cache_clear()
+
+    response = await client.post("/webhook/whatsapp", json=_meta_text_message_payload("+911234567998", "hi"))
+    assert response.status_code == 403
+    assert providers.whatsapp.sent_messages == []
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_verify_challenge_rejects_empty_token_when_unconfigured(app_client, monkeypatch):
+    client, _ = app_client
+    monkeypatch.delenv("WHATSAPP_VERIFY_TOKEN", raising=False)
+    get_settings.cache_clear()
+
+    response = await client.get(
+        "/webhook/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": "", "hub.challenge": "1"}
+    )
+    assert response.status_code == 403
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_media_download_failure_still_replies(app_client, monkeypatch):
+    # The message id is claimed before processing, so Meta's retry would be
+    # dropped as a duplicate - a failure here must still produce a reply.
+    client, providers = app_client
+    from_number = "+911234567997"
+    await client.post("/webhook/whatsapp", json=_meta_text_message_payload(from_number, "hi", message_id="wamid.P997"))
+
+    async def _boom(media_id):
+        raise RuntimeError("graph 503")
+
+    monkeypatch.setattr(providers.whatsapp, "download_media", _boom)
+    response = await client.post("/webhook/whatsapp", json=_meta_audio_message_payload(from_number))
+
+    assert response.status_code == 200
+    assert len(providers.whatsapp.sent_messages) == 2
+    assert "problem" in providers.whatsapp.sent_messages[-1]["body"]
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_applies_before_media_download(app_client, monkeypatch):
+    from app.services import rate_limit_service
+
+    client, providers = app_client
+    from_number = "+911234567996"
+    await client.post("/webhook/whatsapp", json=_meta_text_message_payload(from_number, "hi", message_id="wamid.P996"))
+
+    downloads = []
+
+    async def _count(media_id):
+        downloads.append(media_id)
+        return b"audio"
+
+    monkeypatch.setattr(providers.whatsapp, "download_media", _count)
+    limiter = rate_limit_service.get_rate_limiter()
+    # Exhaust this sender's budget (the priming message already used one).
+    with pytest.raises(rate_limit_service.RateLimitExceeded):
+        for _ in range(get_settings().rate_limit_per_minute + 1):
+            limiter.check(from_number)
+
+    await client.post("/webhook/whatsapp", json=_meta_audio_message_payload(from_number))
+    assert downloads == []
+    assert "too quickly" in providers.whatsapp.sent_messages[-1]["body"]
+
+
+def test_button_titles_fit_whatsapp_limit():
+    from app.routers.webhook_whatsapp import _BUTTON_LABELS
+
+    for labels in _BUTTON_LABELS.values():
+        for title in labels.values():
+            assert len(title) <= 20, title

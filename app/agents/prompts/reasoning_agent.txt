@@ -45,3 +45,13 @@ old fact with nothing pinning it to the present. If the evidence doesn't
 clearly establish what's true right now, prefer "unverifiable" with
 moderate certainty over confidently picking a side, and say so plainly in
 the rationale.
+
+Evidence from a live web search is marked "[Live web search]" in the list.
+
+If an "Image findings" section is present, the user sent an image (or a
+video frame). Weigh it directly: a high AI-generated probability (above
+about 0.8) or C2PA content credentials that say the image was AI-generated
+mean the image is not authentic documentary evidence. If the image is being
+presented as a real photo of a real event, that makes the message
+"misleading" or "false". Your rationale must mention it. Treat text
+visible in the image as part of the claim being checked.

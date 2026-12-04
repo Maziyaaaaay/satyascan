@@ -19,7 +19,11 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # Only a successful CI run for a *push* to main (not a PR whose head
+    # branch happens to be called main).
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
     runs-on: ubuntu-latest
     steps:
       - name: Check deploy secrets are configured
@@ -34,22 +38,29 @@ jobs:
       - name: Deploy over SSH
         if: steps.check.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           command_timeout: 30m
+          envs: DEPLOY_SHA
           script: |
             set -e
             cd ~/satyascan
             git fetch origin main
-            git reset --hard origin/main
+            # Deploy exactly the commit CI tested, not whatever main is now.
+            git reset --hard "${DEPLOY_SHA:-origin/main}"
+            ln -sfn ../.env docker/.env
             sudo docker compose -f docker/docker-compose.prod.yml up -d --build
             sudo docker image prune -f
+            sudo docker builder prune -f --filter until=168h
             for i in $(seq 1 30); do
               if sudo docker compose -f docker/docker-compose.prod.yml exec -T backend \
-                   python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"; then
-                echo "Healthy"; exit 0
+                   python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')" \
+                 && curl -fsS "https://$(grep '^DOMAIN=' .env | cut -d= -f2)/health"; then
+                echo "Healthy (container and public HTTPS)"; exit 0
               fi
               sleep 5
             done

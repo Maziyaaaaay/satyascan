@@ -84,6 +84,9 @@ async def _short_circuit(state: PipelineState, providers: Providers) -> Pipeline
         # Hindi/Tamil users with an English reply here (the one path in the
         # pipeline this generalization from explanation_agent.py hadn't
         # reached yet).
-        text = await providers.translation.translate(text, target_language=state.language_hint.value)
+        try:
+            text = await providers.translation.translate(text, target_language=state.language_hint.value)
+        except Exception:
+            pass  # an English greeting beats no reply at all
     state.explanation = ExplanationResult(text=text, language=state.language_hint)
     return state

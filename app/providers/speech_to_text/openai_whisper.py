@@ -16,7 +16,7 @@ class OpenAIWhisperProvider(SpeechToTextProvider):
             from openai import AsyncOpenAI
         except ImportError as exc:
             raise RuntimeError("openai is not installed. Install with: pip install -e '.[real]'") from exc
-        return AsyncOpenAI(api_key=self._api_key)
+        return AsyncOpenAI(api_key=self._api_key, timeout=60.0, max_retries=1)
 
     async def transcribe(self, audio_bytes: bytes, mime_type: Optional[str] = None) -> str:
         client = self._client()

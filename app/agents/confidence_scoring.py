@@ -40,13 +40,16 @@ def _evidence_component(state: PipelineState) -> float:
     elif verdict == Verdict.true:
         consistent = [e for e in evidence if e.stance == Stance.supports]
     else:
-        consistent = evidence
+        # UNVERIFIABLE / SATIRE: only neutral evidence is "consistent" - this
+        # used to count everything, giving e.g. UNVERIFIABLE a "high" 73%.
+        consistent = [e for e in evidence if e.stance == Stance.neutral]
 
     stance_ratio = len(consistent) / len(evidence)
     avg_relevance = sum(e.relevance_score for e in evidence) / len(evidence)
     score = EVIDENCE_WEIGHT * stance_ratio + (1 - EVIDENCE_WEIGHT) * avg_relevance
 
-    if any(e.is_live_search for e in consistent):
+    directional = verdict in (Verdict.true, Verdict.false, Verdict.misleading)
+    if directional and any(e.is_live_search for e in consistent):
         score = max(score, LIVE_SEARCH_CONFIRMED_FLOOR)
 
     return score

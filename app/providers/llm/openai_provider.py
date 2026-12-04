@@ -19,7 +19,9 @@ class OpenAIProvider(LLMProvider):
             from openai import AsyncOpenAI
         except ImportError as exc:
             raise RuntimeError("openai is not installed. Install with: pip install -e '.[real]'") from exc
-        return AsyncOpenAI(api_key=self._api_key)
+        # The SDK default is a 600s timeout with 2 retries - as the fallback
+        # for Gemini it must fail fast like Gemini does, not hang the webhook.
+        return AsyncOpenAI(api_key=self._api_key, timeout=20.0, max_retries=1)
 
     async def generate(
         self,

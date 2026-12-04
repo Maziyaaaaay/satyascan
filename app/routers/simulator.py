@@ -1,10 +1,11 @@
 import base64
+import binascii
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,9 +31,10 @@ def get_providers() -> Providers:
 
 
 class SimulatorMessageRequest(BaseModel):
-    session_id: str
-    text: Optional[str] = None
-    image_base64: Optional[str] = None
+    session_id: str = Field(min_length=1, max_length=64)
+    # 4096 matches WhatsApp's own message limit; ~7MB of base64 is ~5MB image.
+    text: Optional[str] = Field(None, max_length=4096)
+    image_base64: Optional[str] = Field(None, max_length=7_000_000)
     language: Language = Language.en
 
 
@@ -84,7 +86,10 @@ async def simulator_message(
             explanation="You're sending messages too quickly - please wait a moment and try again."
         )
 
-    image_bytes = base64.b64decode(body.image_base64) if body.image_base64 else None
+    try:
+        image_bytes = base64.b64decode(body.image_base64, validate=True) if body.image_base64 else None
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="image_base64 is not valid base64")
 
     try:
         verification = await verification_service.process_incoming(

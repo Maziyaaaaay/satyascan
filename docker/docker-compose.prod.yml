@@ -20,6 +20,15 @@ services:
       FORWARDED_ALLOW_IPS: "*"
     expose:
       - "8000"
+    # Docker's default 10s would SIGKILL a verification mid-pipeline on every
+    # deploy; the message is already claimed, so it would never be answered.
+    stop_grace_period: 110s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
     volumes:
       # Bind mount (not a named volume) so backups are a plain directory
       # copy: see deploy/backup.sh.
@@ -39,8 +48,11 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
-    # DOMAIN comes from .env (e.g. 1-2-3-4.sslip.io or satyascan.duckdns.org)
-    env_file: ../.env
+    # Only DOMAIN - Caddy doesn't need (and shouldn't hold) the API keys.
+    # Resolved from docker/.env, a symlink to the root .env made by
+    # deploy/bootstrap.sh (Compose reads .env from the compose file's folder).
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env, e.g. 1-2-3-4.sslip.io}
     volumes:
       - ../deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

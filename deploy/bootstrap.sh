@@ -64,6 +64,9 @@ if [ ! -f .env ]; then
   echo "with the value from Railway so existing encrypted data stays readable."
 fi
 
+# Compose interpolates ${DOMAIN} from a .env next to the compose file.
+ln -sfn ../.env docker/.env
+
 echo
 echo "Next: edit $APP_DIR/.env (API keys, DOMAIN), then run:"
 echo "  cd $APP_DIR && sudo docker compose -f docker/docker-compose.prod.yml up -d --build"

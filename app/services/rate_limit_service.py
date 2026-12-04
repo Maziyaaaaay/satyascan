@@ -31,6 +31,11 @@ class InMemoryRateLimiter:
             cutoff = now - self._window_seconds
             while hits and hits[0] < cutoff:
                 hits.pop(0)
+            if len(self._hits) > 10_000:
+                # Evict idle keys so rotating ids/IPs can't grow memory forever.
+                for stale in [k for k, v in self._hits.items() if not v or v[-1] < cutoff]:
+                    del self._hits[stale]
+                hits = self._hits.setdefault(key, hits)
             if len(hits) >= self._limit:
                 raise RateLimitExceeded(key)
             hits.append(now)

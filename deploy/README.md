@@ -50,6 +50,12 @@ Then fill in the API keys:
 nano ~/satyascan/.env
 ```
 
+`WHATSAPP_APP_SECRET` (Meta App → *App settings → Basic → App secret*) is
+**required in production**: without it the webhook rejects every request,
+because unsigned requests could otherwise make the bot message anyone. At
+startup the app logs a `production_provider_not_configured` error for each
+missing key, so check `logs backend` after the first start.
+
 **Moving from Railway?** Copy every variable from Railway → service → *Variables*
 into `.env`, and **use Railway's `FIELD_ENCRYPTION_KEY`, not the generated one**,
 or the phone numbers already stored in the database can't be decrypted. Keep the
@@ -69,9 +75,17 @@ The first build takes ~5–10 min. Caddy fetches the TLS certificate on the firs
 
 The SQLite DB lives on Railway's volume at `/app/data/satyascan.db`. Only
 user/consent and verification history are in it. Chroma data is transient and
-wiped on every boot. To keep it, use the Railway CLI on your laptop:
-`railway ssh` → `cat /app/data/satyascan.db | base64`, decode it locally, then
-`scp` it to `~/satyascan/data/satyascan.db` on the VM *before* the first `up`.
+wiped on every boot. To keep it, take a consistent snapshot first. The app
+runs SQLite in WAL mode, so copying the raw file while it's running can lose
+recent writes. Using the Railway CLI on your laptop:
+
+```bash
+railway ssh -- python -c "import sqlite3;s=sqlite3.connect('/app/data/satyascan.db');d=sqlite3.connect('/tmp/snap.db');s.backup(d);d.close()"
+railway ssh -- base64 /tmp/snap.db > snap.b64 && base64 -d snap.b64 > satyascan.db
+scp satyascan.db ubuntu@<PUBLIC_IP>:~/satyascan/data/satyascan.db
+```
+
+Do this *before* the first `up` on the VM.
 Starting fresh is also fine.
 
 ## 3. Point WhatsApp at the new server
@@ -103,10 +117,17 @@ Until `DEPLOY_HOST` is set, the workflow skips itself.
 ```bash
 cd ~/satyascan
 sudo docker compose -f docker/docker-compose.prod.yml logs -f backend   # live logs
-sudo docker compose -f docker/docker-compose.prod.yml restart backend   # after editing .env
+sudo docker compose -f docker/docker-compose.prod.yml up -d             # after editing .env (restart would keep the old values)
 ./deploy/backup.sh                                                      # DB snapshot to ~/satyascan-backups
 (crontab -l 2>/dev/null; echo "0 3 * * * $HOME/satyascan/deploy/backup.sh >/dev/null 2>&1") | crontab -
 ```
+
+**Keep a copy off the VM.** `backup.sh` writes to the same disk as the data.
+If the instance is lost, both go together. Periodically copy
+`~/satyascan-backups` somewhere else (e.g. `scp` to your laptop, or `rclone`
+to OCI Object Storage, which has 20 GB Always Free). Store your `.env`
+somewhere safe too, such as a password manager. Without its
+`FIELD_ENCRYPTION_KEY`, a restored database can't decrypt phone numbers.
 
 **Custom domain later:** point an A record at the VM IP (or use a free
 DuckDNS name), change `DOMAIN` in `.env`, then run `up -d`. Remember to update
