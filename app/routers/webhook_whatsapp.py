@@ -1,3 +1,4 @@
+import hmac
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -16,14 +17,15 @@ from app.models.webhook_event import WebhookEvent
 from app.providers.base import InteractiveButton
 from app.providers.bundle import Providers, build_providers
 from app.security.signature import verify_signature
-from app.services import report_formatting, verification_service, video_processing
+from app.services import rate_limit_service, report_formatting, verification_service, video_processing
 from app.services.rate_limit_service import RateLimitExceeded
 
 router = APIRouter()
 logger = get_logger(__name__)
 
 # en/ml/hi/ta are supported end-to-end (see app/models/enums.py Language) -
-# any other detected language falls back to English rather than erroring.
+# any other detected language falls back to English rather than erroring
+# (or silently reusing whatever language the user last wrote in).
 _DETECTED_LANGUAGE_MAP = {"ml": Language.ml, "en": Language.en, "hi": Language.hi, "ta": Language.ta}
 
 _WELCOME_TEXT = {
@@ -80,11 +82,13 @@ _HOW_IT_WORKS_TEXT = {
     ),
 }
 
+# WhatsApp caps reply-button titles at 20 characters - the client truncates
+# anything longer, which used to cut ml/hi/ta labels mid-word.
 _BUTTON_LABELS = {
     Language.en: {"check_another": "🔁 Check another", "how_it_works": "❔ How it works"},
-    Language.ml: {"check_another": "🔁 വീണ്ടും പരിശോധിക്കൂ", "how_it_works": "❔ എങ്ങനെ പ്രവർത്തിക്കുന്നു"},
-    Language.hi: {"check_another": "🔁 दूसरा जांचें", "how_it_works": "❔ यह कैसे काम करता है"},
-    Language.ta: {"check_another": "🔁 மற்றொன்றைச் சரிபார்க்கவும்", "how_it_works": "❔ இது எப்படி வேலை செய்கிறது"},
+    Language.ml: {"check_another": "🔁 മറ്റൊന്ന് നോക്കൂ", "how_it_works": "❔ പ്രവർത്തനരീതി"},
+    Language.hi: {"check_another": "🔁 दूसरा जांचें", "how_it_works": "❔ कैसे काम करता है"},
+    Language.ta: {"check_another": "🔁 மற்றொன்று", "how_it_works": "❔ எப்படி இயங்குகிறது"},
 }
 
 _CHECK_ANOTHER_PROMPT = {
@@ -200,7 +204,13 @@ async def verify_webhook(
     hub_challenge: str = Query(alias="hub.challenge"),
 ):
     settings = get_settings()
-    if hub_mode == "subscribe" and hub_verify_token == (settings.whatsapp_verify_token or ""):
+    expected = settings.whatsapp_verify_token
+    # An unset token must never match an empty hub.verify_token.
+    if (
+        hub_mode == "subscribe"
+        and expected
+        and hmac.compare_digest(hub_verify_token.encode("utf-8"), expected.encode("utf-8"))
+    ):
         return Response(content=hub_challenge, media_type="text/plain")
     return Response(status_code=403)
 
@@ -217,6 +227,12 @@ async def receive_webhook(
     raw_body = await request.body()
     settings = get_settings()
     signature = request.headers.get("X-Hub-Signature-256")
+    if settings.is_production and not settings.whatsapp_app_secret:
+        # Without the app secret anyone could POST a forged payload and make
+        # the bot message arbitrary numbers from the business account (and
+        # burn every paid provider quota) - refuse rather than run unsigned.
+        logger.error("whatsapp_webhook_rejected", reason="WHATSAPP_APP_SECRET not set in production")
+        return Response(status_code=403)
     if not verify_signature(raw_body, signature, settings.whatsapp_app_secret):
         return Response(status_code=403)
     if not settings.whatsapp_app_secret:
@@ -262,7 +278,40 @@ async def _handle_message(message: dict, db: AsyncSession, providers: Providers)
         logger.info("webhook_duplicate_message_ignored", message_id=message_id)
         return
 
+    try:
+        await _process_claimed_message(message, from_number, message_id, db, providers)
+    except Exception:
+        # The message id is already claimed, so Meta's retry of a failed
+        # request would be dropped as a duplicate - any failure here
+        # (media download, speech-to-text, ffmpeg, sending the reply) must
+        # still end in *a* reply rather than permanent silence.
+        logger.exception("whatsapp_message_handling_failed", message_id=message_id)
+        await db.rollback()
+        try:
+            await providers.whatsapp.send_text_message(from_number, _PROCESSING_ERROR_TEXT[Language.en])
+        except Exception:
+            logger.exception("whatsapp_error_reply_failed", message_id=message_id)
+
+
+async def _process_claimed_message(
+    message: dict, from_number: str, message_id: Optional[str], db: AsyncSession, providers: Providers
+) -> None:
+    # Rate-limit before any paid work (media download, speech-to-text,
+    # ffmpeg, language detection) rather than only inside process_incoming,
+    # which runs after all of that has already been paid for.
+    try:
+        rate_limit_service.get_rate_limiter().check(from_number)
+    except RateLimitExceeded:
+        logger.warning("rate_limit_exceeded", channel=Channel.whatsapp.value)
+        await providers.whatsapp.send_text_message(
+            from_number, "You're sending messages too quickly - please wait a moment and try again."
+        )
+        return
+
     user, is_new_user = await verification_service.get_or_create_user(db, Channel.whatsapp, from_number, None)
+    # Release SQLite's write lock (last_active_at update) right away - see
+    # verification_service.process_incoming.
+    await db.commit()
     if is_new_user:
         # Committed immediately (rather than waiting for get_db()'s
         # end-of-request commit) so this user is durably on record even if a
@@ -273,6 +322,9 @@ async def _handle_message(message: dict, db: AsyncSession, providers: Providers)
             await providers.whatsapp.mark_as_read(message_id)
         peek_text = (message.get("text") or {}).get("body") if message.get("type") == "text" else None
         welcome_language = await _detect_language(providers, peek_text) or Language.en
+        # Remember it, so "How it works" on the welcome answers in the same language.
+        user.preferred_language = welcome_language
+        await db.commit()
         await _send_reply(providers, from_number, _WELCOME_TEXT[welcome_language], _reply_buttons(welcome_language))
         return
 
@@ -367,6 +419,7 @@ async def _handle_message(message: dict, db: AsyncSession, providers: Providers)
             external_message_id=message_id,
             preferred_language=preferred_language,
             source_media_type=source_media_type,
+            check_rate_limit=False,  # already checked at the top of _handle_message
         )
     except RateLimitExceeded:
         await providers.whatsapp.send_text_message(
@@ -377,7 +430,7 @@ async def _handle_message(message: dict, db: AsyncSession, providers: Providers)
         # Every configured provider failing (or any other unhandled
         # pipeline error) must not mean the user gets silence - log it with
         # a full traceback for diagnosis and still send *something* back.
-        logger.exception("verification_pipeline_failed", channel=Channel.whatsapp.value, from_number=from_number)
+        logger.exception("verification_pipeline_failed", channel=Channel.whatsapp.value, message_id=message_id)
         error_language = preferred_language or Language.en
         await providers.whatsapp.send_text_message(from_number, _PROCESSING_ERROR_TEXT[error_language])
         return
@@ -402,4 +455,6 @@ async def _detect_language(providers: Providers, text: Optional[str]) -> Optiona
         detected = await providers.translation.detect_language(text)
     except Exception:
         return None
-    return _DETECTED_LANGUAGE_MAP.get(detected)
+    if not detected:
+        return None
+    return _DETECTED_LANGUAGE_MAP.get(detected, Language.en)

@@ -103,23 +103,20 @@ separate from the reverse-image-search/OCR that Google Vision already does.
 
 ## 8. Docker
 
-Docker wasn't installed on the machine this was built on, so `docker compose up --build` was
-never actually run end-to-end — only checked by inspection. Install
-[Docker Desktop](https://www.docker.com/products/docker-desktop/), then:
+The production image builds and boots cleanly (verified on ARM64, the same
+architecture as Oracle's free Ampere VMs):
 ```bash
 docker compose -f docker/docker-compose.yml up --build
 ```
-Please run this yourself and report back if it fails — the Dockerfile/compose config should
-work but hasn't been build-tested on a real Docker install.
 
 ## 9. Deploying for real
 
-No specific host was chosen as part of this build. Pick one that can run the Docker image and
-give you a public HTTPS URL — Railway, Render, Fly.io, a VPS, or AWS/GCP all work. Once live:
-- Point the Meta webhook at your real domain instead of the ngrok tunnel.
-- If you outgrow SQLite, uncomment the Postgres + pgvector service block in
-  `docker/docker-compose.yml` and point `DATABASE_URL` at it — the schema (see
-  `app/db/base.py`'s `GUID` type) is already Postgres-compatible, no migration rewrite needed.
+Production runs free on Oracle Cloud Always Free - follow `deploy/README.md`
+(VM setup, `deploy/bootstrap.sh`, HTTPS via Caddy, Meta webhook switch-over,
+GitHub Actions auto-deploy). If you outgrow SQLite, uncomment the Postgres +
+pgvector service block in `docker/docker-compose.yml` and point
+`DATABASE_URL` at it - the schema (see `app/db/base.py`'s `GUID` type) is
+already Postgres-compatible.
 
 ## 10. Verifying real calls are actually happening
 

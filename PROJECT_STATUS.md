@@ -5,18 +5,17 @@ future you) can pick up without re-deriving everything below.
 
 ## Live deployment
 
-- **Production URL**: https://satyascan-production.up.railway.app
-- **Simulator**: https://satyascan-production.up.railway.app/simulator
-- **Railway project**: "lucky-vision", service "satyascan"
-  - On the **Trial plan** — "~19 days or $4.71 left" as of this session.
-    No payment method on file. **Deployment goes offline when the trial
-    runs out** unless a card is added (Railway dashboard → Settings →
-    Billing → add card, then subscribe to Hobby plan, ~$5/mo). This needs
-    the account owner to do it — not something Claude can do.
-  - Persistent volume `satyascan-volume` mounted at `/app/data` (holds
-    SQLite DB + Chroma store) — survives redeploys.
-  - Auto-deploys on every push to `main` on GitHub
-    (github.com/Maziyaaaaay/satyascan, private repo).
+- **Hosting is moving from Railway to Oracle Cloud Always Free** ($0 forever)
+  - see `deploy/README.md` for the full runbook. Stack: one Ampere A1 VM
+  running `docker/docker-compose.prod.yml` (app + Caddy for automatic HTTPS),
+  data bind-mounted at `~/satyascan/data` (SQLite DB + Chroma store), daily
+  `deploy/backup.sh` snapshots, and auto-deploy on every push to `main` via
+  `.github/workflows/deploy.yml` (SSH; needs `DEPLOY_HOST`/`DEPLOY_USER`/
+  `DEPLOY_SSH_KEY` repo secrets).
+- **Legacy Railway deployment** (https://satyascan-production.up.railway.app,
+  project "lucky-vision") was on a trial plan with no card and goes offline
+  when the trial ends. Delete it once the Meta webhook points at the new
+  server. `railway.json` has been removed from the repo.
 - **WhatsApp number**: +91 90748 71768, phone_number_id `1269837569544861`,
   under the "SatyaScan" WhatsApp Business Account
   (waba_id `2079943089395665`), Meta app "SatyaScan" (app_id
@@ -106,7 +105,7 @@ future you) can pick up without re-deriving everything below.
   ("stick with the free test number" / later migrated the personal number
   instead of doing formal business verification — no registered business
   exists to verify against).
-- `SECRET_KEY` is set in Railway (real random value) — not a gap, just
+- `SECRET_KEY` is set in production (real random value; `deploy/bootstrap.sh` generates one) — not a gap, just
   noting it's handled.
 
 ## Key architecture notes (read before touching the pipeline again)
@@ -151,7 +150,7 @@ future you) can pick up without re-deriving everything below.
 
 ## Environment variables reference
 
-All real values live in Railway's Variables tab (18 vars) and locally in
+All real values live in `~/satyascan/.env` on the production VM (previously Railway's Variables tab, 18 vars) and locally in
 `.env` (gitignored). Notable ones added this session: `SERPER_API_KEY`,
 `SECRET_KEY`, `WHATSAPP_ACCESS_TOKEN` (permanent token, replaced the old
 24h one), `WHATSAPP_PHONE_NUMBER_ID` (real number, not the old test
@@ -160,9 +159,9 @@ number `1306817919170611`).
 ## How to test
 
 - **WhatsApp**: message +91 90748 71768 directly.
-- **Simulator**: `curl -X POST https://satyascan-production.up.railway.app/simulator/message -H "Content-Type: application/json" -d '{"session_id": "test-1", "text": "your claim here"}'`
+- **Simulator**: `curl -X POST https://<DOMAIN>/simulator/message -H "Content-Type: application/json" -d '{"session_id": "test-1", "text": "your claim here"}'`
 - **Local pipeline test against real providers** (bypasses WhatsApp/
-  Railway entirely, useful for fast iteration on agent/prompt changes, or
+  the server entirely, useful for fast iteration on agent/prompt changes, or
   for reproducing a bug seen in production): `build_providers()` +
   `reset_providers_for_tests()` + call `_handle_message(msg, db, providers)`
   directly (see `app/routers/webhook_whatsapp.py`) - **always overwrite
@@ -177,5 +176,5 @@ number `1306817919170611`).
   `c2pa-python` (needs 3.10+) - use `uv python install 3.11` +
   `uv venv --python 3.11 /tmp/some-venv` + `uv pip install ".[real,dev]"`
   to reproduce anything C2PA-related against a real environment.
-- **Full test suite**: `pytest` from repo root (129 tests, all mock-based,
+- **Full test suite**: `pytest` from repo root (154 tests, all mock-based,
   no external accounts needed, runs in ~2s).

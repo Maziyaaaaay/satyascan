@@ -16,6 +16,8 @@ from app.models.enums import (
     MessageDirection,
     ProviderName,
     SourceMediaType,
+    Stance,
+    Verdict,
     VerificationStatus,
 )
 from app.models.evidence import Evidence
@@ -43,16 +45,18 @@ async def process_incoming(
     external_message_id: Optional[str] = None,
     preferred_language: Optional[Language] = None,
     source_media_type: SourceMediaType = SourceMediaType.text,
+    check_rate_limit: bool = True,
 ) -> Verification:
     """Single entrypoint for turning an inbound message (from any client)
     into a completed Verification. The WhatsApp webhook and the local
     simulator both call this identically, proving both client paths exercise
     the same internal logic."""
-    try:
-        rate_limit_service.get_rate_limiter().check(external_user_id)
-    except RateLimitExceeded:
-        logger.warning("rate_limit_exceeded", channel=channel.value)
-        raise
+    if check_rate_limit:
+        try:
+            rate_limit_service.get_rate_limiter().check(external_user_id)
+        except RateLimitExceeded:
+            logger.warning("rate_limit_exceeded", channel=channel.value)
+            raise
 
     user, _ = await get_or_create_user(db, channel, external_user_id, preferred_language)
 
@@ -77,6 +81,12 @@ async def process_incoming(
     image_record = None
     if image_bytes is not None:
         image_record = await media_service.record_image_metadata(db, verification, image_bytes)
+
+    # Commit before the slow pipeline (many LLM/search calls): SQLite allows
+    # one writer at a time, and an open write transaction here used to block
+    # every other webhook delivery (busy_timeout, then "database is locked")
+    # for the whole duration - effectively serializing all users.
+    await db.commit()
 
     start = time.monotonic()
     state = PipelineState(
@@ -104,6 +114,8 @@ async def process_incoming(
         )
 
     await _persist_pipeline_result(db, verification, state, elapsed_ms, providers)
+    # Same reason: don't keep the write lock while the reply is sent.
+    await db.commit()
     logger.info(
         "verification_completed",
         verification_id=str(verification.id),
@@ -112,6 +124,21 @@ async def process_incoming(
         processing_time_ms=elapsed_ms,
     )
     return verification
+
+
+def _live_search_agrees(state: PipelineState) -> bool:
+    """True only when a live web result actually backs the verdict - same
+    direction rule as confidence_scoring. Previously any live result at all
+    (neutral, or even contradicting the verdict) set this, hiding the
+    freshness caveat exactly when it mattered."""
+    verdict = state.reasoning.verdict if state.reasoning else None
+    if verdict == Verdict.true:
+        wanted = Stance.supports
+    elif verdict in (Verdict.false, Verdict.misleading):
+        wanted = Stance.contradicts
+    else:
+        return False
+    return any(e.is_live_search and e.stance == wanted for e in state.ranked_evidence)
 
 
 def _is_mock_provider(instance: object) -> bool:
@@ -216,7 +243,7 @@ async def _persist_pipeline_result(
     if state.explanation is not None:
         verification.explanation_text = state.explanation.text
         verification.explanation_language = state.explanation.language
-    verification.is_live_search_confirmed = any(e.is_live_search for e in state.ranked_evidence)
+    verification.is_live_search_confirmed = _live_search_agrees(state)
 
     for evidence in state.ranked_evidence:
         source = None

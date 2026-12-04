@@ -12,6 +12,7 @@ GRAPH_API_BASE = "https://graph.facebook.com/v23.0"
 # WhatsApp's own hard limits for interactive reply-button messages.
 _MAX_BUTTONS = 3
 _MAX_BUTTON_TITLE_LEN = 20
+_MAX_TEXT_BODY_LEN = 4096
 
 
 class MetaWhatsAppClient(WhatsAppClient):
@@ -24,6 +25,10 @@ class MetaWhatsAppClient(WhatsAppClient):
         return {"Authorization": f"Bearer {self._access_token}"}
 
     async def send_text_message(self, to: str, body: str) -> str:
+        if len(body) > _MAX_TEXT_BODY_LEN:
+            # Graph rejects longer bodies with a 400 - which used to lose the
+            # whole reply after the pipeline had already finished.
+            body = body[: _MAX_TEXT_BODY_LEN - 1] + "…"
         url = f"{GRAPH_API_BASE}/{self._phone_number_id}/messages"
         payload = {
             "messaging_product": "whatsapp",

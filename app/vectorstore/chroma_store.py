@@ -30,7 +30,14 @@ class ChromaStore(VectorStore):
 
     def _get_collection(self, name: str):
         client = self._get_client()
-        return client.get_or_create_collection(name=name, embedding_function=None)
+        return client.get_or_create_collection(
+            # evidence_ranking turns distance into relevance as 1 - distance,
+            # which is only right for cosine distance (Chroma's default is
+            # squared L2, which clamped moderately related evidence to 0).
+            name=name,
+            embedding_function=None,
+            metadata={"hnsw:space": "cosine"},
+        )
 
     async def upsert(self, collection: str, items: List[VectorStoreItem]) -> None:
         if not items:

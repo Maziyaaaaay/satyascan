@@ -122,4 +122,11 @@ class GeminiProvider(LLMProvider):
         # embed_content is synchronous (blocking) - the deprecated
         # google-generativeai SDK has no async variant, so this must be
         # offloaded to a thread or it would block the event loop under load.
-        return await asyncio.to_thread(_embed_all)
+        try:
+            return await asyncio.to_thread(_embed_all)
+        except Exception:
+            # Same fallback policy as generate(): an embed 429/timeout used
+            # to fail the whole verification even with an OpenAI key set.
+            if self._fallback is not None:
+                return await self._fallback.embed(texts)
+            raise

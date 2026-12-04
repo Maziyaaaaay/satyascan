@@ -130,3 +130,28 @@ async def test_webhook_and_simulator_produce_equivalent_verdict_for_same_claim(a
     webhook_verdict = webhook_verification.verdict.value if webhook_verification.verdict else None
     assert webhook_verdict == simulator_data["verdict"]
     assert webhook_verification.confidence_score == simulator_data["confidence_score"]
+
+
+async def test_simulator_rate_limit_applies_per_ip_not_just_per_session(app_client):
+    # Rotating session ids must not bypass the limit - otherwise anyone can
+    # drain paid provider quotas through the public simulator.
+    from app.config import get_settings
+
+    client, _ = app_client
+    limit = get_settings().rate_limit_per_minute
+    for i in range(limit):
+        resp = await client.post("/simulator/message", json={"session_id": f"rotating-{i}", "text": "claim"})
+        assert resp.status_code == 200
+        assert resp.json()["verdict"] is not None
+
+    resp = await client.post("/simulator/message", json={"session_id": "rotating-new", "text": "claim"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["verdict"] is None
+    assert "too quickly" in body["explanation"]
+
+
+async def test_simulator_rejects_invalid_base64_with_400(app_client):
+    client, _ = app_client
+    resp = await client.post("/simulator/message", json={"session_id": "b64", "image_base64": "not base64!!"})
+    assert resp.status_code == 400

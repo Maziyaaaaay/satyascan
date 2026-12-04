@@ -3,11 +3,14 @@ from pydantic import BaseModel
 from app.agents._call_logging import llm_provider_name
 from app.agents.prompts import load as load_prompt
 from app.agents.state import PipelineState, ProviderCallRecord, SearchResult
+from app.logging_conf import get_logger
 from app.models.enums import ProviderName
 from app.providers.base import FactCheckResult
 from app.providers.bundle import Providers
 
 MAX_CLAIMS_SEARCHED = 3
+
+logger = get_logger(__name__)
 
 _STANCE_SYSTEM_PROMPT = load_prompt("web_search_stance")
 _STANCE_TO_RATING = {"supports": "True", "contradicts": "False"}
@@ -27,7 +30,13 @@ async def run(state: PipelineState, providers: Providers) -> PipelineState:
     claims = state.claims[:MAX_CLAIMS_SEARCHED] or []
     fact_checks = []
     for claim in claims:
-        results = await providers.fact_check.search_claims(claim.normalized_text)
+        try:
+            results = await providers.fact_check.search_claims(claim.normalized_text)
+        except Exception:
+            # Degrade to live web search alone instead of failing the whole
+            # verification (e.g. a 429 from the Fact Check API).
+            logger.exception("fact_check_search_failed")
+            continue
         state.provider_calls.append(
             ProviderCallRecord(provider=ProviderName.google_fact_check, endpoint="search_claims")
         )
@@ -89,6 +98,10 @@ async def _officeholder_search_query(providers: Providers, claim_text: str, stat
             system_prompt=_OFFICEHOLDER_SYSTEM_PROMPT,
             user_prompt=f"Claim: {claim_text}",
             response_schema=_OfficeholderQuerySchema,
+            # This is a narrow classification, not creative writing - low
+            # temperature so the same claim reliably gets reformulated the
+            # same way every time, rather than only sometimes.
+            temperature=0.0,
         )
         state.provider_calls.append(
             ProviderCallRecord(provider=llm_provider_name(response), endpoint="generate:officeholder_query")
@@ -112,6 +125,16 @@ async def _classify_stance(providers: Providers, claim_text: str, web_summary: s
             system_prompt=_STANCE_SYSTEM_PROMPT,
             user_prompt=f"Claim: {claim_text}\n\nWeb search summary:\n{web_summary}",
             response_schema=_StanceSchema,
+            # Same reasoning as _officeholder_search_query: a narrow
+            # classification, not creative writing - confirmed live that
+            # the default temperature let the exact same claim flip
+            # between "supports" and a more cautious read from one call to
+            # the next, which is what let a wrong, overconfident verdict
+            # through some of the time even after the query-reformulation
+            # fix (evidence itself can still be genuinely ambiguous, but
+            # this removes classification-noise as a separate source of
+            # inconsistency on top of that).
+            temperature=0.0,
         )
         state.provider_calls.append(
             ProviderCallRecord(provider=llm_provider_name(response), endpoint="generate:web_search_stance")

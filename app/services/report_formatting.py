@@ -191,6 +191,9 @@ def perceptual_image_line(ai_generated_probability: Optional[float], language: L
     return texts["unsure"]
 
 
+_CLAIM_ECHO_MAX_LEN = 600
+
+
 def build_verdict_report(
     *,
     language: Language,
@@ -212,6 +215,11 @@ def build_verdict_report(
     the same either way, just presented so it's clear what came from
     where, instead of every message type getting an identical shape."""
     labels = _SECTION_LABELS[language]
+    # A long video/voice-note transcript echoed in full can push the reply
+    # past WhatsApp's 4096-character limit - quote enough to confirm what
+    # was understood, not the whole thing.
+    if claim_text and len(claim_text) > _CLAIM_ECHO_MAX_LEN:
+        claim_text = claim_text[: _CLAIM_ECHO_MAX_LEN - 1].rstrip() + "…"
     emoji = _VERDICT_EMOJI.get(verdict, "❓")
     confidence_pct = round((confidence_score or 0.0) * 100)
     label = verdict_label(verdict, confidence_label, language)

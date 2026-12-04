@@ -19,4 +19,9 @@ PORT="${PORT:-8000}"
 rm -rf "${CHROMA_PERSIST_DIR:-/app/data/chroma}"/*
 
 alembic upgrade head
-exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
+# --timeout-graceful-shutdown: let in-flight verifications (several LLM
+# calls) finish on redeploy instead of being killed mid-reply.
+# --timeout-keep-alive: longer than the reverse proxy's idle reuse, so a
+# webhook POST never lands on a connection uvicorn just closed (502).
+exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" \
+    --timeout-graceful-shutdown 100 --timeout-keep-alive 75
